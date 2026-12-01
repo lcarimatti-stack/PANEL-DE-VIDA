@@ -368,19 +368,30 @@ function timeBody(f,hr,fin){
 function mergeG(p){const n=parseG({items:[p]});n.forEach(x=>{G.ev=G.ev.filter(y=>y.id!==x.id);G.ev.push(x)})}
 const findEv=id=>[...S.agenda.items,...G.ev].find(x=>x.id===id);
 async function evRemote(v,m){
+ if(!m.id&&v.sec&&v.sec!=='agenda')return evEnSeccion(v);
  const body=Object.assign({summary:v.t,location:v.lugar||''},timeBody(v.fecha,v.hora,v.fin));
  const cur=m.id?findEv(m.id):null;
  if(cur&&cur.g){const p=await gCall('update_event',Object.assign({eventId:cur.gid},body));G.ev=G.ev.filter(x=>x.id!==cur.id);if(evId(p))mergeG(p)}
  else{const p=await gCall('create_event',body);if(evId(p))mergeG(p);if(cur){S.agenda.items=S.agenda.items.filter(x=>x.id!==cur.id);save('agenda')}}
  gRefresh();toast('Guardado en Google Calendar');
 }
-function mirBody(kind,x){
- const b=kind==='hito'?Object.assign({summary:(x.tipo?x.tipo+': ':'')+x.t+(matName(x.materia)?' ('+matName(x.materia)+')':'')},timeBody(x.fecha,x.hora,'')):Object.assign({summary:'Vence: '+x.t},timeBody(x.fecha,'',''));
+const MK={hito:'facultad',venc:'vencimientos',tarea:'tareas',item:'secciones',proyecto:'proyectos'};
+const KIND={facultad:'hito',vencimientos:'venc',tareas:'tarea',proyectos:'proyecto',secciones:'item'};
+const secOf=id=>S.secciones.items.find(s=>s.items.some(x=>x.id===id));
+const listFor=k=>k==='hito'?S.facultad.hitos:k==='venc'?S.vencimientos.items:k==='tarea'?S.tareas.items:k==='proyecto'?S.proyectos.items:S.secciones.items.flatMap(s=>s.items);
+function mirBody(kind,x){let b;
+ if(kind==='hito')b=Object.assign({summary:(x.tipo?x.tipo+': ':'')+x.t+(matName(x.materia)?' ('+matName(x.materia)+')':'')},timeBody(x.fecha,x.hora,''));
+ else if(kind==='venc')b=Object.assign({summary:'Vence: '+x.t},timeBody(x.fecha,'',''));
+ else if(kind==='tarea')b=Object.assign({summary:'Tarea: '+x.t},timeBody(x.fecha,x.hora,''));
+ else if(kind==='proyecto')b=Object.assign({summary:x.nombre+': '+(x.paso||'')},timeBody(x.fecha,x.hora,''));
+ else{const sc=secOf(x.id);b=Object.assign({summary:(sc?sc.nombre+': ':'')+x.t},timeBody(x.fecha,x.hora,''))}
+ if(x.lugar)b.location=x.lugar;
  b.description='Creado desde Panel de vida';return b;
 }
 async function mirror(kind,x){
- const k=kind==='hito'?'facultad':'vencimientos';
- if(!x||!x.fecha)return;
+ const k=MK[kind];if(!x)return;
+ const want=kind==='proyecto'?!!(x.fecha&&x.paso&&x.estado!=='Terminado'):!!x.fecha;
+ if(!want){if(x.gid){unmirror(x);delete x.gid;save(k)}return}
  const body=mirBody(kind,x);
  try{
   if(x.gid){try{await gCall('update_event',Object.assign({eventId:x.gid},body))}catch(e){if(e&&e.code==='not_found'){x.gid=evId(await gCall('create_event',body))}else throw e}}
@@ -388,6 +399,17 @@ async function mirror(kind,x){
   delete x.gerr;
  }catch(e){x.gerr=1;toast('Guardado en el panel, pero no en Google: '+gMsg(e))}
  save(k);gRefresh();if(!M)render();
+}
+function secOpts(){return[['agenda','Solo agenda'],['tarea','Tareas'],...S.facultad.materias.map(m=>['hito:'+m.id,'Facultad · '+m.nombre]),['venc','Vencimientos'],...S.proyectos.items.filter(p=>p.estado!=='Terminado').map(p=>['proy:'+p.id,'Proyecto · '+p.nombre]),...S.secciones.items.map(sc=>['sec:'+sc.id,sc.nombre])]}
+async function evEnSeccion(v){
+ const[tp,ref]=v.sec.split(':');let kind,item,lab;
+ if(tp==='tarea'){item={id:uid(),t:v.t,fecha:v.fecha,hora:v.hora,lugar:v.lugar,prio:'media',area:'General',cal:1};S.tareas.items.push(item);kind='tarea';lab='Tareas'}
+ else if(tp==='venc'){item={id:uid(),t:v.t,fecha:v.fecha,rep:'no',nota:v.lugar||''};S.vencimientos.items.push(item);kind='venc';lab='Vencimientos'}
+ else if(tp==='hito'){if(!S.facultad.materias.some(m=>m.id===ref))throw{code:'tool_error',message:'No encontré esa materia.'};item={id:uid(),t:v.t,tipo:'',materia:ref,fecha:v.fecha,hora:v.hora,lugar:v.lugar};S.facultad.hitos.push(item);kind='hito';lab='Facultad'}
+ else if(tp==='proy'){item=S.proyectos.items.find(p=>p.id===ref);if(!item)throw{code:'tool_error',message:'No encontré ese proyecto.'};Object.assign(item,{paso:v.t,fecha:v.fecha,hora:v.hora,lugar:v.lugar,cal:1});kind='proyecto';lab=item.nombre}
+ else{const sc=secById(ref);if(!sc)throw{code:'tool_error',message:'No encontré esa sección.'};item={id:uid(),t:v.t,fecha:v.fecha,hora:v.hora,lugar:v.lugar,nota:'',cal:1};sc.items.push(item);kind='item';lab=sc.nombre}
+ save(MK[kind]);await mirror(kind,item);
+ if(!item.gerr)toast('Guardado en '+lab+' y en Google Calendar');
 }
 function unmirror(x){if(x&&x.gid&&tokenOk())gCall('delete_event',{eventId:x.gid}).then(gRefresh,()=>{})}
 function allEv(from,to){return[...S.agenda.items,...G.ev].filter(x=>x.fecha>=from&&x.fecha<=to)}
@@ -401,7 +423,7 @@ function gAviso(){
 
 /* ---------- Formularios ---------- */
 const F={
- tarea:{k:'tareas',get:()=>S.tareas.items,n:'tarea',f:()=>[['t','Tarea','text',1],['fecha','Fecha','date'],['prio','Prioridad','select',0,[['media','Media'],['alta','Alta'],['baja','Baja']]],['area','Área','select',0,opts(areas())]]},
+ tarea:{k:'tareas',get:()=>S.tareas.items,n:'tarea',f:()=>[['t','Tarea','text',1],['fecha','Fecha','date'],['hora','Hora','time'],['prio','Prioridad','select',0,[['media','Media'],['alta','Alta'],['baja','Baja']]],['area','Área','select',0,opts(areas())]]},
  materia:{k:'facultad',get:()=>S.facultad.materias,n:'materia',f:()=>[['nombre','Materia','text',1],['estado','Estado','select',0,opts(['Cursando','Regular','Libre','Promocionada','Aprobada','A revisar'])],['nota','Notas','textarea']]},
  hito:{k:'facultad',get:()=>S.facultad.hitos,n:'fecha de facultad',f:()=>[['t','Qué es','text',1],['tipo','Tipo','select',0,opts(['Entrega','Parcial','Final','Clase','Otro'])],['materia','Materia','select',1,S.facultad.materias.map(m=>[m.id,m.nombre])],['fecha','Fecha','date',1],['hora','Hora','time']]},
  proyecto:{k:'proyectos',get:()=>S.proyectos.items,n:'proyecto',f:()=>[['nombre','Proyecto','text',1],['estado','Estado','select',0,opts(['Activo','En pausa','Terminado'])],['paso','Próximo paso','text'],['fecha','Fecha del próximo paso','date'],['avance','Avance (%)','number'],['nota','Notas','textarea']]},
@@ -410,12 +432,12 @@ const F={
  mov:{k:'plata',get:()=>S.plata.movs,n:'movimiento',f:()=>[['tipo','Tipo','select',1,[['gasto','Gasto'],['ingreso','Ingreso']]],['monto','Monto ($)','number',1],['cat','Categoría','select',0,opts(CATS)],['d','Detalle','text'],['fecha','Fecha','date',1]]},
  sub:{k:'plata',get:()=>S.plata.subs,n:'suscripción',f:()=>[['nombre','Servicio','text',1],['monto','Monto mensual ($)','number',1],['dia','Día de cobro (1-31)','number'],['cat','Categoría','select',0,opts(CATS)]]},
  venc:{k:'vencimientos',get:()=>S.vencimientos.items,n:'vencimiento',f:()=>[['t','Qué vence','text',1],['fecha','Fecha','date',1],['rep','Se repite','select',0,[['no','No'],['mensual','Cada mes'],['anual','Cada año']]],['nota','Notas','textarea']]},
- evento:{k:'agenda',get:()=>[...S.agenda.items,...G.ev],remote:evRemote,n:'evento',f:()=>[['t','Evento','text',1],['fecha','Fecha','date',1],['hora','Desde','time'],['fin','Hasta','time'],['lugar','Lugar','text']]},
+ evento:{k:'agenda',get:()=>[...S.agenda.items,...G.ev],remote:evRemote,n:'evento',f:()=>{const b=[['t','Evento','text',1],['fecha','Fecha','date',1],['hora','Desde','time'],['fin','Hasta','time'],['lugar','Lugar','text']];return M&&M.id?b:[b[0],['sec','Sección','select',0,secOpts()],...b.slice(1)]}},
  seccion:{k:'secciones',get:()=>S.secciones.items,n:'sección',f:()=>[['nombre','Nombre de la sección','text',1]]},
- item:{k:'secciones',get:c=>(secById(c)||{items:[]}).items,n:'ítem',f:()=>[['t','Ítem','text',1],['fecha','Fecha','date'],['nota','Notas','textarea']]},
+ item:{k:'secciones',get:c=>(secById(c)||{items:[]}).items,n:'ítem',f:()=>[['t','Ítem','text',1],['fecha','Fecha','date'],['hora','Hora','time'],['nota','Notas','textarea']]},
  presu:{k:'plata',obj:()=>S.plata,n:'presupuesto',f:()=>[['presupuesto','Presupuesto mensual de gastos ($)','number',1]]}
 };
-const DEFV={mov:()=>({tipo:'gasto',fecha:HOY(),cat:'Comida'}),sesion:()=>({fecha:HOY()}),evento:()=>({fecha:HOY()}),habito:()=>({meta:7}),tarea:()=>({prio:'media',area:'General'}),proyecto:()=>({estado:'Activo',avance:0}),materia:()=>({estado:'Cursando'}),venc:()=>({rep:'no'})};
+const DEFV={mov:()=>({tipo:'gasto',fecha:HOY(),cat:'Comida'}),sesion:()=>({fecha:HOY()}),evento:()=>({fecha:HOY(),sec:'agenda'}),habito:()=>({meta:7}),tarea:()=>({prio:'media',area:'General'}),proyecto:()=>({estado:'Activo',avance:0}),materia:()=>({estado:'Cursando'}),venc:()=>({rep:'no'})};
 let M=null;
 function openForm(w,id,ctx){
  const sp=F[w];if(!sp)return;
@@ -453,7 +475,7 @@ document.getElementById('mform').addEventListener('submit',async e=>{
  let item=null;
  if(sp.obj)Object.assign(sp.obj(),vals);
  else{const list=sp.get(M.ctx);if(M.id){item=list.find(x=>x.id===M.id);Object.assign(item,vals)}else{item=Object.assign({id:uid()},vals);if(M.w==='seccion')item.items=[];list.push(item)}}
- if((M.w==='hito'||M.w==='venc')&&item)mirror(M.w,item);
+ {const kd={hito:'hito',venc:'venc',tarea:'tarea',item:'item',proyecto:'proyecto'}[M.w];if(item&&kd&&(kd==='hito'||kd==='venc'||item.cal||item.gid))mirror(kd,item)}
  save(sp.k);const nw=M.w==='seccion'&&!M.id;const ns=nw?S.secciones.items[S.secciones.items.length-1].id:null;closeForm();
  if(nw)location.hash='s-'+ns;render();
 });
@@ -465,11 +487,12 @@ async function borrar(){
  const list=sp.get(M.ctx),i=list.findIndex(x=>x.id===M.id);if(i<0)return;
  const prev=clone(S[sp.k]);const gone=[list[i]];list.splice(i,1);
  if(M.w==='materia'){gone.push(...S.facultad.hitos.filter(x=>x.materia===M.id));S.facultad.hitos=S.facultad.hitos.filter(x=>x.materia!==M.id)}
- const kind=sp.k==='facultad'?'hito':sp.k==='vencimientos'?'venc':null;
+ if(M.w==='seccion')gone.push(...(gone[0].items||[]));
+ const kind=M.w==='materia'||M.w==='seccion'?(M.w==='materia'?'hito':'item'):KIND[sp.k];
  if(kind)gone.forEach(unmirror);
  const k=sp.k,wasSec=M.w==='seccion';save(k);closeForm();if(wasSec)location.hash='hoy';render();
  toast('Eliminado',()=>{S[k]=prev;save(k);render();
-  if(kind){const ids=gone.filter(x=>x.gid).map(x=>x.id);const arr=kind==='hito'?S.facultad.hitos:S.vencimientos.items;arr.filter(x=>ids.includes(x.id)).forEach(x=>{delete x.gid;mirror(kind,x)})}});
+  if(kind){const ids=gone.filter(x=>x.gid).map(x=>x.id);listFor(kind).filter(x=>ids.includes(x.id)).forEach(x=>{delete x.gid;mirror(kind,x)})}});
 }
 
 /* ---------- Acciones ---------- */
@@ -534,16 +557,19 @@ const EVC=['k-teal','k-orange','k-slate','k-brown','k-sky','k-grey','k-sun','k-b
 const PIN='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M12 21s-6.5-6.2-6.5-11.2a6.5 6.5 0 0 1 13 0C18.5 14.8 12 21 12 21z"/><circle cx="12" cy="9.8" r="2.3"/></svg>';
 function tareaRow(x){
  const late=x.fecha&&!x.done&&x.fecha<HOY();
- const m=[x.fecha?'<span class="tag'+(late?' r':x.fecha===HOY()?' b':'')+'">'+h(rel(x.fecha))+'</span>':'',x.area&&x.area!=='General'?h(x.area):''].filter(Boolean).join(' ');
+ const m=[x.fecha?'<span class="tag'+(late?' r':x.fecha===HOY()?' b':'')+'">'+h(rel(x.fecha)+(x.hora?' '+x.hora:''))+'</span>':'',x.area&&x.area!=='General'?h(x.area):''].filter(Boolean).join(' ');
  return '<li class="row'+(x.done?' hecho':'')+'">'+chk('tarea',x.id,x.done,null,'Marcar '+x.t)+'<button class="main" type="button" data-act="edit" data-w="tarea" data-id="'+h(x.id)+'"><span class="t"><span class="prio" style="background:'+(PRIO[x.prio]||PRIO.media)+'"></span>'+h(x.t)+'</span>'+(m?'<span class="m">'+m+'</span>':'')+'</button></li>';
 }
 const quick=(w,ph,c,hoy)=>'<form class="quick" data-w="'+w+'"'+(c?' data-c="'+h(c)+'"':'')+(hoy?' data-hoy="1"':'')+'><input name="q" placeholder="'+h(ph)+'" aria-label="'+h(ph)+'" autocomplete="off"><button class="btn pri" type="submit">Agregar</button></form>';
 function proxRows(list){return list.length?'<ul class="rows">'+list.map(x=>{const n=diff(x.f,HOY());const tg=n<0?'r':n<=3?'a':'';return '<li class="row"><span class="when"><span class="tag '+tg+'">'+h(rel(x.f))+'</span></span><button class="main" type="button" data-act="edit" data-w="'+x.w+'" data-id="'+h(x.id)+'"'+(x.c?' data-c="'+h(x.c)+'"':'')+'><span class="t">'+h(x.t)+'</span><span class="m">'+h(x.m)+'</span></button></li>'}).join('')+'</ul>':vacio('Nada en los próximos días.')}
 function evTarget(x){
- const hi=x.g&&S.facultad.hitos.find(y=>y.gid&&y.gid===x.gid),ve=x.g&&!hi&&S.vencimientos.items.find(y=>y.gid&&y.gid===x.gid);
- return{w:hi?'hito':ve?'venc':'evento',id:hi?hi.id:ve?ve.id:x.id,tag:hi?'Facultad':ve?'Vencimiento':x.g?'':'Solo panel'};
+ if(!x.g)return{w:'evento',id:x.id,tag:'Solo panel'};
+ const L=[['hito',S.facultad.hitos,'Facultad'],['venc',S.vencimientos.items,'Vencimiento'],['tarea',S.tareas.items,'Tarea'],['proyecto',S.proyectos.items,'Proyecto']];
+ for(const[w,arr,tag]of L){const y=arr.find(z=>z.gid&&z.gid===x.gid);if(y)return{w,id:y.id,tag}}
+ for(const sc of S.secciones.items){const y=sc.items.find(z=>z.gid&&z.gid===x.gid);if(y)return{w:'item',id:y.id,c:sc.id,tag:sc.nombre}}
+ return{w:'evento',id:x.id,tag:''};
 }
-const evAttr=x=>{const t=evTarget(x);return' data-act="edit" data-w="'+t.w+'" data-id="'+h(t.id)+'"'};
+const evAttr=x=>{const t=evTarget(x);return' data-act="edit" data-w="'+t.w+'" data-id="'+h(t.id)+'"'+(t.c?' data-c="'+h(t.c)+'"':'')};
 function evCards(list){return '<div class="evs">'+list.map((x,i)=>{const t=evTarget(x);
  return '<button type="button" class="evc '+EVC[i%EVC.length]+'"'+evAttr(x)+'><span class="top"><span class="tt">'+h(x.t)+'</span><span class="hr num">'+h(x.todo?'todo el día':(x.hora||'')+(x.fin?'–'+x.fin:''))+'</span></span><span class="pie">'+(x.lugar?PIN+h(x.lugar):'')+(t.tag?(x.lugar?' / ':'')+h(t.tag):'')+'</span></button>'}).join('')+'</div>'}
 const evSort=(a,b)=>(a.fecha+(a.todo?'00':a.hora||'99'))<(b.fecha+(b.todo?'00':b.hora||'99'))?-1:1;
